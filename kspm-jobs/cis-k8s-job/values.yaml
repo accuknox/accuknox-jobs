@@ -6,7 +6,7 @@ registryName: public.ecr.aws/k9v9d5v2
 
 cluster_job:
   repository: knoxjobs
-  tag: "v0.1.14"
+  tag: "v0.2.1"
   image: ""
 
 kubeBench:
@@ -85,3 +85,7 @@ configPaths:
 - "/data/kubescape-cache/clusterscan.json"
 - "/data/kubescape-cache/mitre.json"
 - "/data/kubescape-cache/nsa.json"
+
+# -- Extra environment variables (map of NAME: value) added to this chart's workloads.
+# Used only when global.extraEnv is empty; global.extraEnv takes precedence.
+extraEnv: {}
