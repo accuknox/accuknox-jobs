@@ -1,3 +1,5 @@
+{{- $existing := lookup "coordination.k8s.io/v1" "Lease" .Release.Namespace "spire-agent-lease" }}
+{{- if not $existing }}
 apiVersion: coordination.k8s.io/v1
 kind: Lease
 metadata:
@@ -8,3 +10,4 @@ metadata:
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec: {}
+{{- end }}
