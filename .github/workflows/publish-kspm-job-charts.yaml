@@ -1,7 +1,8 @@
 name: Publish KSPM job charts
 
-# Lints and packages a job chart and pushes it to public ECR as
-# public.ecr.aws/k9v9d5v2/kspm-jobs/<chart>:<chart version> and :latest.
+# Lints and packages a job chart and pushes it to its existing public ECR chart
+# repository, public.ecr.aws/k9v9d5v2/<chart>, as :<chart version>-sha<commit> and :latest.
+# The commit suffix keeps a publish from overwriting a chart version that was released before.
 # It runs when a file under that chart's folder changes on jobs-consol.
 # Only the charts listed in the filters below are published. kiem-job is not.
 #
@@ -29,7 +30,6 @@ permissions:
 
 env:
   REGISTRY: public.ecr.aws/k9v9d5v2
-  REGISTRY_FOLDER: kspm-jobs
 
 jobs:
   changes:
@@ -120,8 +120,9 @@ jobs:
       - name: Package chart
         id: package
         run: |
-          helm package "$CHART_DIR" --destination dist
-          VERSION=$(helm show chart "$CHART_DIR" | sed -n 's/^version: *//p')
+          BASE=$(helm show chart "$CHART_DIR" | sed -n 's/^version: *//p')
+          VERSION="${BASE}-sha${GITHUB_SHA::7}"
+          helm package "$CHART_DIR" --version "$VERSION" --destination dist
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           ls -l dist
 
@@ -132,14 +133,6 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1 # required for ECR Public
-
-      # ECR Public does not create a repository on push.
-      - name: Create the ECR Public repository if missing
-        if: env.PUBLISH == 'true'
-        run: |
-          NAME="$REGISTRY_FOLDER/${{ matrix.chart }}"
-          aws ecr-public describe-repositories --repository-names "$NAME" --region us-east-1 > /dev/null 2>&1 \
-            || aws ecr-public create-repository --repository-name "$NAME" --region us-east-1
 
       - name: Set up ORAS
         if: env.PUBLISH == 'true'
@@ -157,7 +150,7 @@ jobs:
         env:
           VERSION: ${{ steps.package.outputs.version }}
         run: |
-          helm push "dist/${{ matrix.chart }}-${VERSION}.tgz" "oci://$REGISTRY/$REGISTRY_FOLDER"
+          helm push "dist/${{ matrix.chart }}-${VERSION}.tgz" "oci://$REGISTRY"
           # The tag follows the chart version. Point latest at the chart that was just pushed.
-          oras tag "$REGISTRY/$REGISTRY_FOLDER/${{ matrix.chart }}:${VERSION}" latest
-          echo "Published $REGISTRY/$REGISTRY_FOLDER/${{ matrix.chart }}:${VERSION} and :latest"
+          oras tag "$REGISTRY/${{ matrix.chart }}:${VERSION}" latest
+          echo "Published $REGISTRY/${{ matrix.chart }}:${VERSION} and :latest"
