@@ -6,19 +6,13 @@ name: Publish KSPM job charts
 # It runs when a file under that chart's folder changes on jobs-consol.
 # Only the charts listed in the filters below are published. kiem-job is not.
 #
-# Pull requests only lint and template the changed charts. They never log in to AWS.
-# Keep the trigger as pull_request, never pull_request_target: code from a fork
-# must not run with access to the registry credentials.
+# There is no pull request trigger, so code from a fork never runs with access to the
+# registry credentials. Do not add pull_request_target.
 
 on:
   push:
     branches:
       - jobs-consol
-    paths:
-      - 'kspm-jobs/cis-k8s-job/**'
-      - 'kspm-jobs/k8s-risk-assessment-job/**'
-      - '.github/workflows/publish-kspm-job-charts.yaml'
-  pull_request:
     paths:
       - 'kspm-jobs/cis-k8s-job/**'
       - 'kspm-jobs/k8s-risk-assessment-job/**'
