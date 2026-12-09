@@ -1,0 +1,156 @@
+name: Publish KSPM job charts
+
+# Lints and packages a job chart and pushes it to its existing public ECR chart
+# repository, public.ecr.aws/k9v9d5v2/<chart>, as :<chart version>-sha<commit> and :latest.
+# The commit suffix keeps a publish from overwriting a chart version that was released before.
+# It runs when a file under that chart's folder changes on jobs-consol.
+# Only the charts listed in the filters below are published. kiem-job is not.
+#
+# Pull requests only lint and template the changed charts. They never log in to AWS.
+# Keep the trigger as pull_request, never pull_request_target: code from a fork
+# must not run with access to the registry credentials.
+
+on:
+  push:
+    branches:
+      - jobs-consol
+    paths:
+      - 'kspm-jobs/cis-k8s-job/**'
+      - 'kspm-jobs/k8s-risk-assessment-job/**'
+      - '.github/workflows/publish-kspm-job-charts.yaml'
+  pull_request:
+    paths:
+      - 'kspm-jobs/cis-k8s-job/**'
+      - 'kspm-jobs/k8s-risk-assessment-job/**'
+      - '.github/workflows/publish-kspm-job-charts.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: public.ecr.aws/k9v9d5v2
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      charts: ${{ steps.matrix.outputs.charts }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Find changed charts
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            workflow: &workflow
+              - '.github/workflows/publish-kspm-job-charts.yaml'
+            cis-k8s-job:
+              - 'kspm-jobs/cis-k8s-job/**'
+              - *workflow
+            k8s-risk-assessment-job:
+              - 'kspm-jobs/k8s-risk-assessment-job/**'
+              - *workflow
+
+      - name: Build chart list
+        id: matrix
+        env:
+          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ steps.filter.outputs.changes }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            CHANGES='["cis-k8s-job","k8s-risk-assessment-job"]'
+          fi
+          # "workflow" only exists to carry the workflow file into the chart filters.
+          CHARTS=$(jq -c 'map(select(. != "workflow"))' <<< "${CHANGES:-[]}")
+          echo "charts=$CHARTS" >> "$GITHUB_OUTPUT"
+          echo "Charts: $CHARTS"
+
+  chart:
+    name: chart (${{ matrix.chart }})
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.charts != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        chart: ${{ fromJSON(needs.changes.outputs.charts) }}
+    # One publish per chart at a time, so two quick merges cannot race on :latest.
+    concurrency:
+      group: publish-kspm-job-chart-${{ matrix.chart }}-${{ github.event_name }}
+      cancel-in-progress: false
+    env:
+      CHART_DIR: kspm-jobs/${{ matrix.chart }}
+      # Pushes to jobs-consol publish. A manual run publishes from any branch, so a change to this workflow can be tested before it is merged.
+      PUBLISH: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/jobs-consol') }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
+      # The release workflow (action.yaml) does the same for the kspm-runtime chart:
+      # the scanner image tag comes from risk-assessment-version.txt.
+      - name: Sync scanner image tag from version file
+        if: matrix.chart == 'k8s-risk-assessment-job'
+        run: |
+          VERSION=""
+          if [ -f "$CHART_DIR/risk-assessment-version.txt" ]; then
+            VERSION=$(tr -d '[:space:]' < "$CHART_DIR/risk-assessment-version.txt")
+          fi
+          if [ -n "$VERSION" ]; then
+            sed -i "/^kubescape:/,/^[^[:space:]#]/ s|^\([[:space:]]*newTag:\).*|\1 \"${VERSION}\"|" "$CHART_DIR/values.yaml"
+            grep -A5 '^kubescape:' "$CHART_DIR/values.yaml" | grep -q "newTag: \"${VERSION}\"" \
+              || { echo "tag replacement failed"; exit 1; }
+          fi
+
+      # These charts are sub-charts of kspm-runtime. On their own they need the
+      # global values that the parent chart normally sets.
+      - name: Lint and template
+        run: |
+          helm lint "$CHART_DIR" --set global.agents.enabled=true
+          helm template check "$CHART_DIR" --set global.agents.enabled=true > /dev/null
+          helm lint "$CHART_DIR" --set global.agents.enabled=false --set global.inClusterScan.enabled=false
+          helm template check "$CHART_DIR" --set global.agents.enabled=false --set global.inClusterScan.enabled=false > /dev/null
+
+      - name: Package chart
+        id: package
+        run: |
+          BASE=$(helm show chart "$CHART_DIR" | sed -n 's/^version: *//p')
+          VERSION="${BASE}-sha${GITHUB_SHA::7}"
+          helm package "$CHART_DIR" --version "$VERSION" --destination dist
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          ls -l dist
+
+      - name: Set up AWS credentials
+        if: env.PUBLISH == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1 # required for ECR Public
+
+      - name: Set up ORAS
+        if: env.PUBLISH == 'true'
+        uses: oras-project/setup-oras@v1
+
+      - name: Log in to ECR Public
+        if: env.PUBLISH == 'true'
+        run: |
+          PASSWORD=$(aws ecr-public get-login-password --region us-east-1)
+          echo "$PASSWORD" | helm registry login --username AWS --password-stdin public.ecr.aws
+          echo "$PASSWORD" | oras login --username AWS --password-stdin public.ecr.aws
+
+      - name: Push chart and move the latest tag
+        if: env.PUBLISH == 'true'
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          helm push "dist/${{ matrix.chart }}-${VERSION}.tgz" "oci://$REGISTRY"
+          # The tag follows the chart version. Point latest at the chart that was just pushed.
+          oras tag "$REGISTRY/${{ matrix.chart }}:${VERSION}" latest
+          echo "Published $REGISTRY/${{ matrix.chart }}:${VERSION} and :latest"
