@@ -84,7 +84,8 @@ jobs:
       cancel-in-progress: false
     env:
       CHART_DIR: kspm-jobs/${{ matrix.chart }}
-      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/jobs-consol' }}
+      # Pushes to jobs-consol publish. A manual run publishes from any branch, so a change to this workflow can be tested before it is merged.
+      PUBLISH: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/jobs-consol') }}
     steps:
       - name: Check out the repo
         uses: actions/checkout@v4
