@@ -27,8 +27,14 @@ spec:
         {{- with .Values.podLabels }}
           {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- with .Values.podAnnotations }}
-      annotations: {{- toYaml . | nindent 8 }}
+      annotations:
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if and .Values.global .Values.global.costManager .Values.global.costManager.enabled }}
+        cost-manager.accuknox.com/profile-id: {{ .Values.global.costManager.profileId | quote }}
+        cost-manager.accuknox.com/profile-version: {{ .Values.global.costManager.profileVersion | quote }}
+        cost-manager.accuknox.com/profile-hash: {{ .Values.global.costManager.profileHash | quote }}
       {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
