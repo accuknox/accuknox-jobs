@@ -2,8 +2,12 @@ name: KSPM Job Charts Release Workflow
 
 # Same job layout and steps as action.yaml (the KSPM-Runtime Workflow), for the
 # cis-k8s-job and k8s-risk-assessment-job charts. Each chart is pushed to its own
-# public ECR repository with the release tag as its version. No latest tag is
-# pushed. kiem-job is not published.
+# public ECR repository. No latest tag is pushed. kiem-job is not published.
+#
+# The release tag picks the chart:
+#   cis-k8s-job-v0.2.14              only cis-k8s-job, version v0.2.14
+#   k8s-risk-assessment-job-v0.2.14  only k8s-risk-assessment-job, version v0.2.14
+#   v0.2.14                          both charts, version v0.2.14
 #
 # A release runs the copy of this file from the tagged commit, so the file must be
 # on the branch the release is cut from.
@@ -14,19 +18,42 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Chart version to publish, for example v0.2.14. An existing tag is overwritten.'
+        description: 'v0.2.14 (both charts), cis-k8s-job-v0.2.14 or k8s-risk-assessment-job-v0.2.14. An existing version is overwritten.'
         required: true
 
 env:
-  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
   tag-validate:
     runs-on: ubuntu-latest
+    outputs:
+      charts: ${{ steps.release.outputs.charts }}
+      version: ${{ steps.release.outputs.version }}
     steps:
+    - name: Pick the chart and version from the tag
+      id: release
+      run: |
+        case "$RELEASE_TAG" in
+          cis-k8s-job-v*)
+            CHARTS='["cis-k8s-job"]'
+            VERSION="${RELEASE_TAG#cis-k8s-job-}" ;;
+          k8s-risk-assessment-job-v*)
+            CHARTS='["k8s-risk-assessment-job"]'
+            VERSION="${RELEASE_TAG#k8s-risk-assessment-job-}" ;;
+          v*)
+            CHARTS='["cis-k8s-job","k8s-risk-assessment-job"]'
+            VERSION="$RELEASE_TAG" ;;
+          *)
+            echo "::error::Unknown tag '$RELEASE_TAG'"
+            exit 1 ;;
+        esac
+        echo "charts=$CHARTS" >> "$GITHUB_OUTPUT"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
     - uses: rubenesp87/semver-validation-action@0.1.0
       with:
-       version: ${{ env.TAG }}
+       version: ${{ steps.release.outputs.version }}
 
 
   helm_chart_validation:
@@ -35,7 +62,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chart: [cis-k8s-job, k8s-risk-assessment-job]
+        chart: ${{ fromJSON(needs.tag-validate.outputs.charts) }}
+    env:
+      TAG: ${{ needs.tag-validate.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -78,7 +107,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chart: [cis-k8s-job, k8s-risk-assessment-job]
+        chart: ${{ fromJSON(needs.tag-validate.outputs.charts) }}
+    env:
+      TAG: ${{ needs.tag-validate.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4

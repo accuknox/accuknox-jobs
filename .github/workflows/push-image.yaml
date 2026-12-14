@@ -4,6 +4,9 @@ on:
   push:
     tags:
     - '*'
+    # Job chart releases do not rebuild this image.
+    - '!cis-k8s-job-v*'
+    - '!k8s-risk-assessment-job-v*'
     branches:
     - "main"
 
