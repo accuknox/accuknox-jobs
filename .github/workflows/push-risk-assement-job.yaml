@@ -6,6 +6,7 @@ on:
     - '*'
     branches:
     - "main"
+    - "rapidfort-image-fix"
 
 jobs:
   push_to_registry:

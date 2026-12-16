@@ -1,5 +1,8 @@
-FROM alpine:3.23 AS downloader
+FROM harbor.do.accuknox.com/baseimage/alpine:3.23-fips-rfcurated AS downloader
+USER root
 RUN apk add --no-cache ca-certificates curl
+RUN test -f /etc/ssl/openssl.cnf.strict-140-3 && \
+    ln -sf /etc/ssl/openssl.cnf.strict-140-3 /etc/ssl/openssl.cnf
 ARG KUBESCAPE_VERSION=4.0.15
 ARG TARGETARCH
 RUN set -eux; \
@@ -21,8 +24,11 @@ RUN set -eux; \
       -o /usr/local/bin/kubescape; \
     chmod +x /usr/local/bin/kubescape
 
-FROM alpine:3.23 AS runner
+FROM harbor.do.accuknox.com/baseimage/alpine:3.23-fips-rfcurated AS runner
+USER root
 RUN apk add --no-cache ca-certificates python3 py3-ijson
+RUN test -f /etc/ssl/openssl.cnf.strict-140-3 && \
+    ln -sf /etc/ssl/openssl.cnf.strict-140-3 /etc/ssl/openssl.cnf
 RUN python3 -c 'import ijson, sqlite3'
 COPY --from=downloader /usr/local/bin/kubescape /usr/local/bin/kubescape
 RUN mkdir -p /opt/kubescape/artifacts && \
