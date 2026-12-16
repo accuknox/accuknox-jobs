@@ -96,6 +96,9 @@ global:
     enabled: false
   costManager:
     enabled: false
+    profileId: ""
+    profileVersion: 0
+    profileHash: ""
   inClusterScan:
     enabled: false
     sbom:
