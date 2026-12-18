@@ -110,6 +110,7 @@ rules:
     resourceNames:
       - "kubearmor-controller-leader-election-rolebinding"
 
+  # Leader-election leases created at runtime by operators (not tracked by Helm)
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "delete", "list", "watch"]
@@ -263,6 +264,8 @@ spec:
 
               ###########################################################
               # STEP 6 - Delete KubeArmor deployments
+              # agents-operator is deleted here so it cannot recreate
+              # leases after they are cleaned up in STEP 11
               ###########################################################
 
               kubectl delete deployment -n {{ .Release.Namespace }} \
@@ -271,12 +274,23 @@ spec:
                 kubearmor-relay \
                 accuknox-knoxguard-controller-manager \
                 kubeshield-controller-manager \
+                agents-operator \
+                --cascade=foreground \
                 --ignore-not-found=true
 
               kubectl wait --for=delete pod \
                 -n {{ .Release.Namespace }} \
                 -l control-plane=controller-manager \
                 --timeout=100s || true
+
+              # agents-operator may not carry the control-plane label, so wait by name
+              echo "Waiting for agents-operator pods to terminate..."
+              for i in $(seq 1 30); do
+                if ! kubectl get pods -n {{ .Release.Namespace }} -o name | grep -q "agents-operator"; then
+                  break
+                fi
+                sleep 2
+              done
 
               ###########################################################
               # STEP 7 - Delete KubeArmor CRDs
@@ -344,5 +358,121 @@ spec:
                 spire-agent-lease
 
               echo "Cleanup completed successfully!"
+
+---
+
+# Post-delete hook: removes leases that operators re-create while shutting down.
+# Runs after all release resources (including agents-operator) are deleted,
+# so nothing can re-create the lease afterwards.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-lease-cleanup-sa-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-lease-cleanup-role-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "delete", "list", "watch"]
+    resourceNames:
+      - "spire-agent-lease"
+  # Needed only to wait for operator pods to terminate before deleting the lease
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-lease-cleanup-rolebinding-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-lease-cleanup-role-{{ .Release.Revision }}
+subjects:
+- kind: ServiceAccount
+  name: {{ .Release.Name }}-lease-cleanup-sa-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-lease-cleanup-job-{{ .Release.Revision }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+spec:
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      name: {{ .Release.Name }}-lease-cleanup-{{ .Release.Revision }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-lease-cleanup-sa-{{ .Release.Revision }}
+
+      {{- if .Values.global.registry.secretName }}
+      imagePullSecrets:
+        - name: {{ .Values.global.registry.secretName }}
+      {{- end }}
+
+      restartPolicy: Never
+      containers:
+        - name: lease-cleanup
+          image: {{ default .Values.registryName .Values.global.registry.url }}/kubectl:latest
+          {{- if (default .Values.extraEnv (.Values.global).extraEnv) }}
+          env:
+          {{- range $key, $value := (default .Values.extraEnv (.Values.global).extraEnv) }}
+          - name: {{ $key }}
+            value: {{ $value | quote }}
+          {{- end }}
+          {{- end }}
+          imagePullPolicy: IfNotPresent
+
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -e
+
+              echo "Waiting for agents-operator pods to terminate..."
+              for i in $(seq 1 30); do
+                if ! kubectl get pods -n {{ .Release.Namespace }} -o name | grep -q "agents-operator"; then
+                  break
+                fi
+                sleep 2
+              done
+
+              # Delete, then re-check: a pod that was terminating can still write the lease
+              for i in 1 2 3; do
+                echo "Deleting leftover leases (attempt $i)..."
+                kubectl delete lease --ignore-not-found=true -n {{ .Release.Namespace }} \
+                  spire-agent-lease
+                sleep 5
+                if ! kubectl get lease -n {{ .Release.Namespace }} spire-agent-lease >/dev/null 2>&1; then
+                  echo "Lease cleanup completed successfully!"
+                  exit 0
+                fi
+                echo "Lease re-appeared, retrying..."
+              done
+              echo "WARNING: spire-agent-lease still present after retries; check what is re-creating it"
 
 {{- end }}
