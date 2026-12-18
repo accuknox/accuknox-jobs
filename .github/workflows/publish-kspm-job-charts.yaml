@@ -9,14 +9,17 @@ name: Publish KSPM job charts
 # There is no pull request trigger, so code from a fork never runs with access to the
 # registry credentials. Do not add pull_request_target.
 
+# The automatic publish on merge (with the latest tag) is switched off. The charts are now
+# published on release by publish-kspm-job-charts-release.yaml. To switch it back on,
+# uncomment the push block below. A manual run still works and still moves latest.
 on:
-  push:
-    branches:
-      - jobs-consol
-    paths:
-      - 'kspm-jobs/cis-k8s-job/**'
-      - 'kspm-jobs/k8s-risk-assessment-job/**'
-      - '.github/workflows/publish-kspm-job-charts.yaml'
+  # push:
+  #   branches:
+  #     - jobs-consol
+  #   paths:
+  #     - 'kspm-jobs/cis-k8s-job/**'
+  #     - 'kspm-jobs/k8s-risk-assessment-job/**'
+  #     - '.github/workflows/publish-kspm-job-charts.yaml'
   workflow_dispatch:
 
 permissions:
