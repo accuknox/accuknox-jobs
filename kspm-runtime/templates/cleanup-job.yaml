@@ -109,6 +109,12 @@ rules:
     verbs: ["get", "delete", "list", "watch"]
     resourceNames:
       - "kubearmor-controller-leader-election-rolebinding"
+
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "delete", "list", "watch"]
+    resourceNames:
+      - "spire-agent-lease"
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -327,6 +333,15 @@ spec:
 
               kubectl delete rolebinding --ignore-not-found=true -n {{ .Release.Namespace }} \
                 kubearmor-controller-leader-election-rolebinding
+
+              ###########################################################
+              # STEP 11 - Delete leftover leader-election leases
+              ###########################################################
+
+              echo "Deleting leftover leases..."
+
+              kubectl delete lease --ignore-not-found=true -n {{ .Release.Namespace }} \
+                spire-agent-lease
 
               echo "Cleanup completed successfully!"
 
