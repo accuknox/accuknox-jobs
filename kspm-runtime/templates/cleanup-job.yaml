@@ -163,7 +163,7 @@ spec:
           imagePullPolicy: IfNotPresent
 
           command:
-            - /bin/bash
+            - /bin/sh
             - -c
             - |
               set -e
