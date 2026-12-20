@@ -389,7 +389,16 @@ rules:
     verbs: ["get", "delete", "list", "watch"]
     resourceNames:
       - "spire-agent-lease"
-  # Needed only to wait for operator pods to terminate before deleting the lease
+      # Controller leader-election leases (not tracked by Helm)
+      - "191ee55f.kubearmor.com"
+      - "72c1f169.accuknox.com"
+      - "ed85553d.accuknox.com"
+      - "kyverno"
+      - "kyverno-background-controller"
+      - "kyverno-cleanup-controller"
+      - "kyverno-reports-controller"
+      - "kyvernopre"
+  # Needed only to wait for controller pods to terminate before deleting the leases
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
@@ -453,26 +462,34 @@ spec:
             - |
               set -e
 
-              echo "Waiting for agents-operator pods to terminate..."
+              LEASES="spire-agent-lease 191ee55f.kubearmor.com 72c1f169.accuknox.com ed85553d.accuknox.com kyverno kyverno-background-controller kyverno-cleanup-controller kyverno-reports-controller kyvernopre"
+
+              echo "Waiting for controller pods to terminate..."
               for i in $(seq 1 30); do
-                if ! kubectl get pods -n {{ .Release.Namespace }} -o name | grep -q "agents-operator"; then
+                if ! kubectl get pods -n {{ .Release.Namespace }} -o name \
+                  | grep -qE "agents-operator|kubearmor-controller|knoxguard-controller|kubeshield-controller|kyverno"; then
                   break
                 fi
                 sleep 2
               done
 
-              # Delete, then re-check: a pod that was terminating can still write the lease
+              # Delete, then re-check: a pod that was terminating can still write its lease
               for i in 1 2 3; do
                 echo "Deleting leftover leases (attempt $i)..."
-                kubectl delete lease --ignore-not-found=true -n {{ .Release.Namespace }} \
-                  spire-agent-lease
+                kubectl delete lease --ignore-not-found=true -n {{ .Release.Namespace }} $LEASES
                 sleep 5
-                if ! kubectl get lease -n {{ .Release.Namespace }} spire-agent-lease >/dev/null 2>&1; then
+                left=""
+                for l in $LEASES; do
+                  if kubectl get lease -n {{ .Release.Namespace }} "$l" >/dev/null 2>&1; then
+                    left="$left $l"
+                  fi
+                done
+                if [ -z "$left" ]; then
                   echo "Lease cleanup completed successfully!"
                   exit 0
                 fi
-                echo "Lease re-appeared, retrying..."
+                echo "Still present:$left - retrying..."
               done
-              echo "WARNING: spire-agent-lease still present after retries; check what is re-creating it"
+              echo "WARNING: leases still present after retries:$left - check what is re-creating them"
 
 {{- end }}
