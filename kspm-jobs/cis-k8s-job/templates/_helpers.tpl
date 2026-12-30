@@ -180,6 +180,10 @@ Create the name of the service account to use
 - run
 - --json
 - --outputfile=/data/report.json
+{{- if  .log }}
+- --logtostderr
+- --v=3
+{{- end }}
 {{- if not (.benchmark | empty) }}
 - --config-dir
 - /opt/kube-bench/cfg

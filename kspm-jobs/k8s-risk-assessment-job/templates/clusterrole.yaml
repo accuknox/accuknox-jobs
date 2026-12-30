@@ -38,3 +38,9 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
+{{- if eq (include "spire.enabled" . ) "true" }}
+  # The internal SPIRE workload attestor validates service account tokens.
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+{{- end }}
