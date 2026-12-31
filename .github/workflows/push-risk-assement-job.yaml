@@ -4,6 +4,8 @@ on:
   push:
     tags:
     - '*'
+    # A cis-k8s-job chart release does not rebuild this image.
+    - '!cis-k8s-job-v*'
     branches:
     - "main"
 

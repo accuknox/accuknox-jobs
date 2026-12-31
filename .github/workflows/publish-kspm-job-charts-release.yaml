@@ -1,0 +1,165 @@
+name: KSPM Job Charts Release Workflow
+
+# Same job layout and steps as action.yaml (the KSPM-Runtime Workflow), for the
+# cis-k8s-job and k8s-risk-assessment-job charts. Each chart is pushed to its own
+# public ECR repository. No latest tag is pushed. kiem-job is not published.
+#
+# The release tag picks the chart:
+#   cis-k8s-job-v0.2.14              only cis-k8s-job, version v0.2.14
+#   k8s-risk-assessment-job-v0.2.14  only k8s-risk-assessment-job, version v0.2.14
+#   v0.2.14                          both charts, version v0.2.14
+#
+# A release runs the copy of this file from the tagged commit, so the file must be
+# on the branch the release is cut from.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'v0.2.14 (both charts), cis-k8s-job-v0.2.14 or k8s-risk-assessment-job-v0.2.14. An existing version is overwritten.'
+        required: true
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  tag-validate:
+    runs-on: ubuntu-latest
+    outputs:
+      charts: ${{ steps.release.outputs.charts }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+    - name: Pick the chart and version from the tag
+      id: release
+      run: |
+        case "$RELEASE_TAG" in
+          cis-k8s-job-v*)
+            CHARTS='["cis-k8s-job"]'
+            VERSION="${RELEASE_TAG#cis-k8s-job-}" ;;
+          k8s-risk-assessment-job-v*)
+            CHARTS='["k8s-risk-assessment-job"]'
+            VERSION="${RELEASE_TAG#k8s-risk-assessment-job-}" ;;
+          v*)
+            CHARTS='["cis-k8s-job","k8s-risk-assessment-job"]'
+            VERSION="$RELEASE_TAG" ;;
+          *)
+            echo "::error::Unknown tag '$RELEASE_TAG'"
+            exit 1 ;;
+        esac
+        echo "charts=$CHARTS" >> "$GITHUB_OUTPUT"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+    - uses: rubenesp87/semver-validation-action@0.1.0
+      with:
+       version: ${{ steps.release.outputs.version }}
+
+
+  helm_chart_validation:
+    runs-on: ubuntu-latest
+    needs: [tag-validate]
+    strategy:
+      fail-fast: false
+      matrix:
+        chart: ${{ fromJSON(needs.tag-validate.outputs.charts) }}
+    env:
+      TAG: ${{ needs.tag-validate.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        run: |
+          curl -fsSL -o get_helm.sh https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+          chmod 700 get_helm.sh
+          ./get_helm.sh
+
+      - name: Set up AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Login to AWS ECR
+        run: |
+          aws ecr-public get-login-password --region us-east-1 | helm registry login --username AWS --password-stdin ${{ secrets.REPO }}
+
+      - name: Update Helm Dependencies
+        run: |
+          cd kspm-jobs/${{ matrix.chart }}
+          helm dependency update
+
+      # These charts are sub-charts of kspm-runtime. On their own they need the
+      # global values that the parent chart normally sets.
+      - name: Validate Helm charts
+        run: |
+          CHART_DIR=kspm-jobs/${{ matrix.chart }}
+          helm lint $CHART_DIR --set global.agents.enabled=true
+          helm template $CHART_DIR --set global.agents.enabled=true --dry-run > /dev/null
+          helm lint $CHART_DIR --set global.agents.enabled=false --set global.inClusterScan.enabled=false
+          helm template $CHART_DIR --set global.agents.enabled=false --set global.inClusterScan.enabled=false --dry-run > /dev/null
+
+  helm_push_to_ecr:
+    runs-on: ubuntu-latest
+    needs: [helm_chart_validation, tag-validate]
+    strategy:
+      fail-fast: false
+      matrix:
+        chart: ${{ fromJSON(needs.tag-validate.outputs.charts) }}
+    env:
+      TAG: ${{ needs.tag-validate.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Install Helm
+        run: |
+          curl -fsSL -o get_helm.sh https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+          chmod 700 get_helm.sh
+          ./get_helm.sh
+
+      - name: Login to AWS ECR
+        run: |
+          aws ecr-public get-login-password --region us-east-1 | helm registry login --username AWS --password-stdin ${{ secrets.REPO }}
+
+      - name: Sync image tag from version file
+        if: matrix.chart == 'k8s-risk-assessment-job'
+        env:
+          CHART_DIR: kspm-jobs/k8s-risk-assessment-job
+        run: |
+          VERSION=""
+          if [ -f "$CHART_DIR/risk-assessment-version.txt" ]; then
+            VERSION=$(tr -d '[:space:]' < "$CHART_DIR/risk-assessment-version.txt")
+          fi
+
+          IMAGE_TAG="${VERSION:-$TAG}"
+
+          sed -i "/^kubescape:/,/^[^[:space:]#]/ s|^\([[:space:]]*newTag:\).*|\1 \"${IMAGE_TAG}\"|" "$CHART_DIR/values.yaml"
+
+          grep -A5 '^kubescape:' "$CHART_DIR/values.yaml" | grep -q "newTag: \"${IMAGE_TAG}\"" \
+            || { echo "tag replacement failed"; exit 1; }
+
+      - name: Update Helm Dependencies
+        run: |
+          cd kspm-jobs/${{ matrix.chart }}
+          helm dependency update
+
+      - name: Chart versioning
+        run: |
+          sed -i "s/^version:.*$/version: ${TAG}/" kspm-jobs/${{ matrix.chart }}/Chart.yaml
+          sed -i "s/^appVersion:.*$/appVersion: ${TAG}/" kspm-jobs/${{ matrix.chart }}/Chart.yaml
+
+      - name: Package and Push Helm Chart
+        run: |
+          helm package kspm-jobs/${{ matrix.chart }}
+          HELM_PACKAGE=$(ls ${{ matrix.chart }}-*.tgz)
+          helm push "$HELM_PACKAGE" oci://${{ secrets.REPO }}
