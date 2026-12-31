@@ -30,6 +30,7 @@ global:
       benchmark: ""
       check: ""
       skip: ""
+      log: false
 
   spire:
     secretName: "spire-agent-secret"
